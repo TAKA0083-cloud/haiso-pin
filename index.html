@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f6feb">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="配送ピン">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>配送ピンマップ</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1b1f24; --muted: #667085; --line: #e4e7ec;
+    --accent: #1f6feb; --ok: #12a150; --warn: #d97706; --danger: #d92d20;
+    --panel: #f8fafc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1115; --fg:#e6e8eb; --muted:#98a2b3; --line:#2a2f37; --panel:#161a20; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  body { display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:8px; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; flex:1; }
+  #stats { font-size:13px; color:var(--muted); }
+  #map { flex:1; min-height:240px; }
+  .toolbar { display:grid; grid-template-columns: repeat(4, 1fr); gap:8px; padding:10px 16px;
+    border-top:1px solid var(--line); padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+  button, .btn { appearance:none; border:1px solid var(--line); background:var(--panel); color:var(--fg);
+    border-radius:10px; padding:10px 6px; font-size:14px; cursor:pointer; text-align:center; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  button:disabled { opacity:.5; }
+  .sheet { position:fixed; inset:0; background:rgba(0,0,0,.45); display:none; align-items:flex-end; justify-content:center; z-index:2000; }
+  .sheet.open { display:flex; }
+  .sheet .card { background:var(--bg); width:100%; max-width:560px; max-height:88vh; overflow:auto;
+    border-radius:16px 16px 0 0; padding:16px; padding-bottom:calc(16px + env(safe-area-inset-bottom)); }
+  .card h2 { font-size:16px; margin:0 0 12px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
+  input, textarea { width:100%; font-size:16px; padding:10px; border-radius:8px; border:1px solid var(--line);
+    background:var(--panel); color:var(--fg); }
+  textarea { min-height:120px; font-family: ui-monospace, monospace; font-size:13px; }
+  .row { display:flex; gap:8px; margin-top:14px; }
+  .row > * { flex:1; }
+  #reader { width:100%; border-radius:10px; overflow:hidden; background:#000; min-height:200px; }
+  .hint { font-size:12px; color:var(--muted); margin-top:8px; line-height:1.5; }
+  ul.list { list-style:none; padding:0; margin:0; }
+  ul.list li { border-bottom:1px solid var(--line); padding:10px 0; display:flex; gap:10px; align-items:center; }
+  ul.list li .info { flex:1; min-width:0; }
+  ul.list li .addr { font-size:13px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .badge { font-size:11px; padding:2px 6px; border-radius:6px; color:#fff; white-space:nowrap; }
+  .b-todo { background:var(--warn); } .b-done { background:var(--ok); } .b-err { background:var(--danger); }
+  #toast { position:fixed; left:50%; top:64px; transform:translateX(-50%); background:#1b1f24; color:#fff;
+    padding:10px 14px; border-radius:10px; font-size:14px; z-index:3000; display:none; max-width:90vw; }
+  .popup b { font-size:14px; } .popup div { margin:2px 0; font-size:13px; }
+  .popup .acts { display:flex; gap:6px; margin-top:8px; }
+  .popup .acts a, .popup .acts button { flex:1; font-size:12px; padding:6px; text-decoration:none; }
+  .me { width:16px; height:16px; border-radius:50%; background:var(--accent); border:3px solid #fff; box-shadow:0 0 0 2px var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>📦 配送ピンマップ</h1>
+  <span id="stats"></span>
+</header>
+<div id="map"></div>
+<div class="toolbar">
+  <button class="primary" id="btnScan">スキャン</button>
+  <button id="btnManual">手入力</button>
+  <button id="btnList">一覧</button>
+  <button id="btnMenu">データ</button>
+</div>
+
+<!-- スキャン -->
+<div class="sheet" id="sheetScan"><div class="card">
+  <h2>バーコードを読み取る</h2>
+  <div id="reader"></div>
+  <p class="hint">伝票のバーコード（NW-7 / CODE128 / ITF など）や QRコードをカメラに向けてください。</p>
+  <div class="row"><button id="btnScanClose">閉じる</button></div>
+</div></div>
+
+<!-- 登録・編集 -->
+<div class="sheet" id="sheetEdit"><div class="card">
+  <h2 id="editTitle">荷物を登録</h2>
+  <label>伝票番号（バーコード）</label>
+  <input id="fCode" inputmode="numeric" autocomplete="off">
+  <label>配送先住所</label>
+  <input id="fAddr" placeholder="例：東京都千代田区丸の内1-9-1" autocomplete="off">
+  <label>お届け先名（任意）</label>
+  <input id="fName" autocomplete="off">
+  <label>メモ（任意）</label>
+  <input id="fNote" autocomplete="off">
+  <div class="row">
+    <button id="btnEditCancel">キャンセル</button>
+    <button class="primary" id="btnEditSave">ピンを刺す</button>
+  </div>
+</div></div>
+
+<!-- 一覧 -->
+<div class="sheet" id="sheetList"><div class="card">
+  <h2>荷物一覧</h2>
+  <ul class="list" id="list"></ul>
+  <div class="row"><button id="btnListClose">閉じる</button></div>
+</div></div>
+
+<!-- データ -->
+<div class="sheet" id="sheetMenu"><div class="card">
+  <h2>配送リストの読み込み</h2>
+  <p class="hint">1行1件、「伝票番号,住所,お届け先名,メモ」の形式でCSVを貼り付けるか、ファイルを選んでください（1行目が見出しでも可）。</p>
+  <textarea id="csvText" placeholder="123456789012,東京都千代田区丸の内1-9-1,山田様,午前指定"></textarea>
+  <div class="row">
+    <label class="btn" style="margin:0">ファイル選択<input type="file" id="csvFile" accept=".csv,text/csv,text/plain" hidden></label>
+    <button class="primary" id="btnImport">読み込む</button>
+  </div>
+  <div class="row">
+    <button id="btnExport">CSVで書き出し</button>
+    <button id="btnLocate">現在地へ</button>
+  </div>
+  <div class="row">
+    <button id="btnClearDone">配達済を消す</button>
+    <button id="btnClearAll" style="color:var(--danger)">全部消す</button>
+  </div>
+  <div class="row"><button id="btnMenuClose">閉じる</button></div>
+</div></div>
+
+<!-- コピー -->
+<div class="sheet" id="sheetCopy"><div class="card">
+  <h2 id="copyTitle">住所をコピー</h2>
+  <div id="copyAddr" style="font-size:18px;font-weight:600;line-height:1.5;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);user-select:all;-webkit-user-select:all"></div>
+  <div id="copyMeta" class="hint"></div>
+  <div class="row"><button class="primary" id="btnCopyDo" style="padding:14px;font-size:16px">📋 住所をコピー</button></div>
+  <p class="hint">コピーしたら、GODOORの検索欄を長押しして「ペースト」してください。</p>
+  <div class="row">
+    <button id="btnCopyScan">続けてスキャン</button>
+    <button id="btnCopyClose">閉じる</button>
+  </div>
+</div></div>
+
+<div id="toast"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script>
+(() => {
+  const KEY = 'delivery-pins-v1';
+  const $ = id => document.getElementById(id);
+
+  // ---------- データ ----------
+  let items = [];
+  try { items = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch { items = []; }
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(items)); } catch {} };
+  const norm = c => String(c || '').replace(/[\s-]/g, '').trim();
+  const findItem = code => items.find(i => norm(i.code) === norm(code));
+
+  // ---------- 地図 ----------
+  const map = L.map('map', { zoomControl: true }).setView([35.681, 139.767], 12);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, attribution: '&copy; OpenStreetMap contributors | 住所検索: 国土地理院'
+  }).addTo(map);
+  const markers = new Map();
+
+  const pinIcon = color => L.divIcon({
+    className: '', iconSize: [28, 40], iconAnchor: [14, 40], popupAnchor: [0, -36],
+    html: `<svg width="28" height="40" viewBox="0 0 28 40"><path d="M14 0C6.3 0 0 6.3 0 14c0 10.5 14 26 14 26s14-15.5 14-26C28 6.3 21.7 0 14 0z" fill="${color}" stroke="#fff" stroke-width="2"/><circle cx="14" cy="14" r="5" fill="#fff"/></svg>`
+  });
+  const ICON_TODO = pinIcon('#d97706'), ICON_DONE = pinIcon('#12a150'), ICON_HIT = pinIcon('#1f6feb');
+
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+  function popupHtml(it) {
+    const nav = `https://www.google.com/maps/dir/?api=1&destination=${it.lat},${it.lng}`;
+    return `<div class="popup">
+      <b>${esc(it.name || '（お届け先名なし）')}</b>
+      <div>${esc(it.address)}</div>
+      <div>伝票: ${esc(it.code)}</div>
+      ${it.note ? `<div>メモ: ${esc(it.note)}</div>` : ''}
+      ${it.approx ? `<div style="color:#d97706">※ 位置はおおよそです</div>` : ''}
+      <div class="acts">
+        <button data-act="copy" data-code="${esc(it.code)}">住所コピー</button>
+        <button data-act="toggle" data-code="${esc(it.code)}">${it.done ? '未配達に戻す' : '配達済にする'}</button>
+        <a class="btn" href="${nav}" target="_blank" rel="noopener">ナビ</a>
+      </div></div>`;
+  }
+
+  function render() {
+    for (const [code, m] of markers) {
+      if (!items.some(i => i.code === code && i.lat != null)) { map.removeLayer(m); markers.delete(code); }
+    }
+    for (const it of items) {
+      if (it.lat == null) continue;
+      let m = markers.get(it.code);
+      if (!m) { m = L.marker([it.lat, it.lng]).addTo(map); markers.set(it.code, m); }
+      m.setLatLng([it.lat, it.lng]);
+      m.setIcon(it.done ? ICON_DONE : ICON_TODO);
+      m.bindPopup(popupHtml(it));
+    }
+    const done = items.filter(i => i.done).length;
+    $('stats').textContent = items.length ? `配達済 ${done} / ${items.length}` : '';
+  }
+
+  function focus(it) {
+    const m = markers.get(it.code);
+    if (!m) return;
+    m.setIcon(ICON_HIT);
+    map.setView([it.lat, it.lng], Math.max(map.getZoom(), 17));
+    m.openPopup();
+    setTimeout(() => m.setIcon(it.done ? ICON_DONE : ICON_TODO), 4000);
+  }
+
+  map.on('popupopen', e => {
+    const cbtn = e.popup.getElement().querySelector('[data-act="copy"]');
+    if (cbtn) cbtn.onclick = () => { const it = findItem(cbtn.dataset.code); if (it) copyAddress(it); };
+    const btn = e.popup.getElement().querySelector('[data-act="toggle"]');
+    if (btn) btn.onclick = () => {
+      const it = findItem(btn.dataset.code);
+      if (!it) return;
+      it.done = !it.done; save(); render(); map.closePopup();
+      toast(it.done ? '配達済にしました' : '未配達に戻しました');
+    };
+  });
+
+  // ---------- 住所 → 座標 ----------
+  async function geocode(address) {
+    // 国土地理院 住所検索API（日本の住所向け・キー不要）
+    try {
+      const r = await fetch('https://msearch.gsi.go.jp/address-search/AddressSearch?q=' + encodeURIComponent(address));
+      const js = await r.json();
+      if (Array.isArray(js) && js.length) {
+        const [lng, lat] = js[0].geometry.coordinates;
+        const title = js[0].properties?.title || '';
+        // 返ってきた住所が入力より極端に短い＝町名レベルまでしか一致していない
+        const approx = title.replace(/\s/g, '').length + 4 < address.replace(/\s/g, '').length;
+        return { lat, lng, approx };
+      }
+    } catch (e) { console.warn('GSI failed', e); }
+    // 予備: OpenStreetMap Nominatim
+    try {
+      const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=jp&q=' + encodeURIComponent(address));
+      const js = await r.json();
+      if (js.length) return { lat: +js[0].lat, lng: +js[0].lon, approx: true };
+    } catch (e) { console.warn('Nominatim failed', e); }
+    return null;
+  }
+
+  async function ensureLocated(it) {
+    if (it.lat != null) return true;
+    const g = await geocode(it.address);
+    if (!g) { it.error = true; return false; }
+    Object.assign(it, g, { error: false });
+    return true;
+  }
+
+  // ---------- スキャン ----------
+  let scanner = null, scanning = false;
+  async function startScan() {
+    openSheet('sheetScan');
+    scanner = scanner || new Html5Qrcode('reader', { verbose: false });
+    try {
+      scanning = true;
+      await scanner.start({ facingMode: 'environment' },
+        { fps: 10, qrbox: (w, h) => ({ width: Math.min(w * 0.9, 340), height: Math.min(h * 0.5, 160) }) },
+        onScan, () => {});
+    } catch (e) {
+      scanning = false;
+      toast('カメラを起動できません（HTTPSで開き、カメラを許可してください）');
+      closeSheet('sheetScan');
+    }
+  }
+  async function stopScan() {
+    if (scanner && scanning) { scanning = false; try { await scanner.stop(); } catch {} }
+  }
+  async function onScan(text) {
+    if (!scanning) return;
+    await stopScan();
+    closeSheet('sheetScan');
+    if (navigator.vibrate) navigator.vibrate(80);
+    handleCode(text.trim());
+  }
+
+  // QRコードの中身が住所っぽければそのまま使う
+  const looksLikeAddress = s => /[都道府県市区町村丁目番地号]/.test(s) && s.length >= 6;
+
+  async function handleCode(text) {
+    let it = findItem(text);
+    if (!it && looksLikeAddress(text)) {
+      it = { code: text.slice(0, 40), address: text, name: '', note: '', done: false };
+      items.push(it);
+    }
+    if (!it) { openEdit({ code: text }); toast('未登録の伝票です。住所を入力してください'); return; }
+    // まず住所をコピー（GODOORに貼り付ける用）
+    const copied = await copyAddress(it, { auto: true });
+    if (await ensureLocated(it)) { save(); render(); focus(it); }
+    else { save(); render(); }
+    if (copied) toast('📋 住所をコピーしました。GODOORに貼り付けできます');
+  }
+
+  // ---------- 住所コピー ----------
+  async function writeClipboard(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch {}
+    // 予備: 古いブラウザ向け
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:-1000px;opacity:0';
+      document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand('copy'); ta.remove(); return ok;
+    } catch { return false; }
+  }
+  let copyTarget = null;
+  async function copyAddress(it, { auto = false } = {}) {
+    const ok = await writeClipboard(it.address);
+    if (ok) { if (!auto) toast('📋 住所をコピーしました'); closeSheet('sheetCopy'); return true; }
+    // 自動コピーがブラウザに止められた → ボタンで1タップコピー
+    copyTarget = it;
+    $('toast').style.display = 'none';
+    $('copyTitle').textContent = auto ? '読み取りました' : '住所をコピー';
+    $('copyAddr').textContent = it.address;
+    $('copyMeta').textContent = [it.name, '伝票 ' + it.code].filter(Boolean).join('　');
+    openSheet('sheetCopy');
+    return false;
+  }
+  $('btnCopyDo').onclick = async () => {
+    if (copyTarget && await writeClipboard(copyTarget.address)) {
+      closeSheet('sheetCopy'); toast('📋 住所をコピーしました。GODOORに貼り付けできます');
+    } else toast('コピーできませんでした。住所を長押しして選択してください');
+  };
+  $('btnCopyClose').onclick = () => closeSheet('sheetCopy');
+  $('btnCopyScan').onclick = () => { closeSheet('sheetCopy'); startScan(); };
+
+  // ---------- 登録・編集 ----------
+  let editing = null;
+  function openEdit(it) {
+    editing = findItem(it.code) || null;
+    $('editTitle').textContent = editing ? '荷物を編集' : '荷物を登録';
+    $('fCode').value = it.code || '';
+    $('fAddr').value = it.address || '';
+    $('fName').value = it.name || '';
+    $('fNote').value = it.note || '';
+    openSheet('sheetEdit');
+    setTimeout(() => (it.code ? $('fAddr') : $('fCode')).focus(), 150);
+  }
+  $('btnEditSave').onclick = async () => {
+    const code = $('fCode').value.trim(), address = $('fAddr').value.trim();
+    if (!code || !address) { toast('伝票番号と住所を入力してください'); return; }
+    let it = editing || findItem(code);
+    if (!it) { it = { done: false }; items.push(it); }
+    const addrChanged = it.address !== address;
+    Object.assign(it, { code, address, name: $('fName').value.trim(), note: $('fNote').value.trim() });
+    if (addrChanged) { delete it.lat; delete it.lng; }
+    writeClipboard(address); // タップ直後なのでiPhoneでもコピーできる
+    $('btnEditSave').disabled = true; toast('住所を検索中…');
+    const ok = await ensureLocated(it);
+    $('btnEditSave').disabled = false;
+    save(); render();
+    if (ok) { closeSheet('sheetEdit'); focus(it); toast('ピンを刺しました（住所はコピー済み）'); }
+    else toast('住所が見つかりません。番地などを見直してください');
+  };
+
+  // ---------- 一覧 ----------
+  function renderList() {
+    const ul = $('list');
+    if (!items.length) { ul.innerHTML = '<li><span class="hint">まだ荷物がありません。スキャンかデータ読み込みから追加してください。</span></li>'; return; }
+    const sorted = [...items].sort((a, b) => (a.done - b.done));
+    ul.innerHTML = sorted.map(it => {
+      const badge = it.error ? '<span class="badge b-err">住所不明</span>'
+        : it.done ? '<span class="badge b-done">配達済</span>' : '<span class="badge b-todo">未配達</span>';
+      return `<li data-code="${esc(it.code)}"><div class="info"><div>${esc(it.name || it.code)}</div>
+        <div class="addr">${esc(it.address)}</div></div>${badge}
+        <button data-a="edit" style="padding:6px 8px">編集</button></li>`;
+    }).join('');
+    ul.querySelectorAll('li[data-code]').forEach(li => {
+      const it = findItem(li.dataset.code);
+      li.querySelector('[data-a="edit"]').onclick = e => { e.stopPropagation(); closeSheet('sheetList'); openEdit(it); };
+      li.onclick = async () => {
+        closeSheet('sheetList');
+        if (await ensureLocated(it)) { save(); render(); focus(it); } else openEdit(it);
+      };
+    });
+  }
+
+  // ---------- CSV ----------
+  function parseCSV(text) {
+    const rows = [];
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const cols = []; let cur = '', q = false;
+      for (let i = 0; i < line.length; i++) {
+        const c = line[i];
+        if (q) { if (c === '"' && line[i + 1] === '"') { cur += '"'; i++; } else if (c === '"') q = false; else cur += c; }
+        else if (c === '"') q = true; else if (c === ',' || c === '\t') { cols.push(cur); cur = ''; } else cur += c;
+      }
+      cols.push(cur); rows.push(cols.map(s => s.trim()));
+    }
+    if (rows.length && /伝票|番号|code|barcode/i.test(rows[0][0])) rows.shift();
+    return rows;
+  }
+  $('csvFile').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    const buf = await f.arrayBuffer();
+    let text = new TextDecoder('utf-8').decode(buf);
+    if (text.includes('�')) text = new TextDecoder('shift_jis').decode(buf); // Excel出力のSJIS対策
+    $('csvText').value = text;
+  };
+  $('btnImport').onclick = async () => {
+    const rows = parseCSV($('csvText').value);
+    if (!rows.length) { toast('データがありません'); return; }
+    let added = 0;
+    for (const [code, address, name = '', note = ''] of rows) {
+      if (!code || !address) continue;
+      let it = findItem(code);
+      if (!it) { it = { code, done: false }; items.push(it); added++; }
+      if (it.address !== address) { delete it.lat; delete it.lng; }
+      Object.assign(it, { address, name, note });
+    }
+    save(); closeSheet('sheetMenu');
+    // 住所検索は少し間隔を空けて順番に
+    let n = 0, fail = 0;
+    const todo = items.filter(i => i.lat == null);
+    for (const it of todo) {
+      toast(`住所を検索中… ${++n}/${todo.length}`);
+      if (!(await ensureLocated(it))) fail++;
+      save(); render();
+      await new Promise(r => setTimeout(r, 300));
+    }
+    const pts = items.filter(i => i.lat != null).map(i => [i.lat, i.lng]);
+    if (pts.length) map.fitBounds(pts, { padding: [40, 40], maxZoom: 16 });
+    toast(`${added}件追加${fail ? `（${fail}件は住所不明・一覧から修正できます）` : ''}`);
+    $('csvText').value = '';
+  };
+  $('btnExport').onclick = () => {
+    const q = s => `"${String(s ?? '').replace(/"/g, '""')}"`;
+    const csv = '﻿伝票番号,住所,お届け先名,メモ,状態,緯度,経度\n' + items.map(i =>
+      [i.code, i.address, i.name, i.note, i.done ? '配達済' : '未配達', i.lat ?? '', i.lng ?? ''].map(q).join(',')).join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    a.download = `配送リスト_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+  };
+  $('btnClearDone').onclick = () => {
+    if (!confirm('配達済の荷物を削除しますか？')) return;
+    items = items.filter(i => !i.done); save(); render(); toast('削除しました');
+  };
+  $('btnClearAll').onclick = () => {
+    if (!confirm('すべての荷物を削除しますか？元に戻せません。')) return;
+    items = []; save(); render(); toast('すべて削除しました');
+  };
+
+  // ---------- 現在地（GPS） ----------
+  let meMarker = null, meCircle = null, firstFix = true;
+  if ('geolocation' in navigator) {
+    navigator.geolocation.watchPosition(p => {
+      const ll = [p.coords.latitude, p.coords.longitude];
+      if (!meMarker) {
+        meMarker = L.marker(ll, { icon: L.divIcon({ className: '', html: '<div class="me"></div>', iconSize: [22, 22], iconAnchor: [11, 11] }), zIndexOffset: 1000 }).addTo(map);
+        meCircle = L.circle(ll, { radius: p.coords.accuracy, weight: 1, fillOpacity: .1 }).addTo(map);
+      } else { meMarker.setLatLng(ll); meCircle.setLatLng(ll).setRadius(p.coords.accuracy); }
+      if (firstFix && !items.some(i => i.lat != null)) map.setView(ll, 15);
+      firstFix = false;
+    }, () => {}, { enableHighAccuracy: true, maximumAge: 5000 });
+  }
+  $('btnLocate').onclick = () => {
+    closeSheet('sheetMenu');
+    if (meMarker) map.setView(meMarker.getLatLng(), 17); else toast('現在地を取得できていません');
+  };
+
+  // ---------- UI ----------
+  let toastTimer;
+  function toast(msg) {
+    const t = $('toast'); t.textContent = msg; t.style.display = 'block';
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = 'none', 2800);
+  }
+  function openSheet(id) { $(id).classList.add('open'); }
+  function closeSheet(id) { $(id).classList.remove('open'); }
+  document.querySelectorAll('.sheet').forEach(s => s.addEventListener('click', e => {
+    if (e.target === s) { closeSheet(s.id); if (s.id === 'sheetScan') stopScan(); }
+  }));
+
+  $('btnScan').onclick = startScan;
+  $('btnScanClose').onclick = () => { stopScan(); closeSheet('sheetScan'); };
+  $('btnManual').onclick = () => openEdit({});
+  $('btnEditCancel').onclick = () => closeSheet('sheetEdit');
+  $('btnList').onclick = () => { renderList(); openSheet('sheetList'); };
+  $('btnListClose').onclick = () => closeSheet('sheetList');
+  $('btnMenu').onclick = () => openSheet('sheetMenu');
+  $('btnMenuClose').onclick = () => closeSheet('sheetMenu');
+
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+
+  render();
+  const pts = items.filter(i => i.lat != null).map(i => [i.lat, i.lng]);
+  if (pts.length) map.fitBounds(pts, { padding: [40, 40], maxZoom: 16 });
+})();
+</script>
+</body>
+</html>
